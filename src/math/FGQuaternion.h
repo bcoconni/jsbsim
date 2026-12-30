@@ -547,8 +547,18 @@ inline FGQuaternion operator*(double scalar, const FGQuaternion& q) {
 */
 inline FGQuaternion QExp(const FGColumnVector3& omega) {
   FGQuaternion qexp;
-  double angle = omega.Magnitude();
-  double sina_a = angle > 0.0 ? sin(angle)/angle : 1.0;
+  double sqr_a = DotProduct(omega, omega);
+  double angle = sqrt(sqr_a);
+  double sina_a;
+
+  if (angle > 1E-4) {
+    sina_a = sin(angle) / angle;
+  }
+  else {
+    // Use the Taylor expansion for small angles to avoid division by zero and
+    // roundoff errors.
+    sina_a = 1.0 - sqr_a * (1.0 - sqr_a * 0.05) / 6.0;
+  }
 
   qexp.data[0] = cos(angle);
   qexp.data[1] = omega(1) * sina_a;
