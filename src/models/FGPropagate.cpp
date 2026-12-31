@@ -78,6 +78,8 @@ using namespace std;
 
 namespace JSBSim {
 
+constexpr size_t max_explicit_steps = 5;
+
 /*%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 CLASS IMPLEMENTATION
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%*/
@@ -95,10 +97,11 @@ FGPropagate::FGPropagate(FGFDMExec* fdmex)
   integrator_rotational_position = eRectEuler;
   integrator_translational_position = eAdamsBashforth3;
 
-  VState.dqPQRidot.resize(5, FGColumnVector3(0.0,0.0,0.0));
-  VState.dqUVWidot.resize(5, FGColumnVector3(0.0,0.0,0.0));
-  VState.dqInertialVelocity.resize(5, FGColumnVector3(0.0,0.0,0.0));
-  VState.dqQtrndot.resize(5, FGQuaternion(0.0,0.0,0.0));
+  VState.dqPQRidot.resize(max_explicit_steps, FGColumnVector3(0.0,0.0,0.0));
+  VState.dqUVWidot.resize(max_explicit_steps, FGColumnVector3(0.0,0.0,0.0));
+  VState.dqInertialVelocity.resize(max_explicit_steps, FGColumnVector3(0.0,0.0,0.0));
+  VState.dqQtrndot.resize(max_explicit_steps, FGQuaternion(0.0,0.0,0.0));
+  dqMoments.resize(max_explicit_steps, FGColumnVector3(0.0, 0.0, 0.0));
 
   epa = 0.0;
 
@@ -123,10 +126,11 @@ bool FGPropagate::InitModel(void)
   VState.vLocation.SetEllipse(in.SemiMajor, in.SemiMinor);
   Inertial->SetAltitudeAGL(VState.vLocation, 4.0);
 
-  VState.dqPQRidot.resize(5, FGColumnVector3(0.0,0.0,0.0));
-  VState.dqUVWidot.resize(5, FGColumnVector3(0.0,0.0,0.0));
-  VState.dqInertialVelocity.resize(5, FGColumnVector3(0.0,0.0,0.0));
-  VState.dqQtrndot.resize(5, FGColumnVector3(0.0,0.0,0.0));
+  VState.dqPQRidot.resize(max_explicit_steps, FGColumnVector3(0.0,0.0,0.0));
+  VState.dqUVWidot.resize(max_explicit_steps, FGColumnVector3(0.0,0.0,0.0));
+  VState.dqInertialVelocity.resize(max_explicit_steps, FGColumnVector3(0.0,0.0,0.0));
+  VState.dqQtrndot.resize(max_explicit_steps, FGColumnVector3(0.0,0.0,0.0));
+  dqMoments.resize(max_explicit_steps, FGColumnVector3(0.0, 0.0, 0.0));
 
   integrator_rotational_rate = eRectEuler;
   integrator_translational_rate = eAdamsBashforth2;
@@ -189,10 +193,11 @@ void FGPropagate::SetInitialState(const FGInitialCondition* FGIC)
 
 void FGPropagate::InitializeDerivatives()
 {
-  VState.dqPQRidot.assign(5, in.vPQRidot);
-  VState.dqUVWidot.assign(5, in.vUVWidot);
-  VState.dqInertialVelocity.assign(5, VState.vInertialVelocity);
-  VState.dqQtrndot.assign(5, VState.vQtrndot);
+  VState.dqPQRidot.assign(max_explicit_steps, in.vPQRidot);
+  VState.dqUVWidot.assign(max_explicit_steps, in.vUVWidot);
+  VState.dqInertialVelocity.assign(max_explicit_steps, VState.vInertialVelocity);
+  VState.dqQtrndot.assign(max_explicit_steps, VState.vQtrndot);
+  dqMoments.assign(max_explicit_steps, in.Moment);
 }
 
 //%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -225,6 +230,9 @@ bool FGPropagate::Run(bool Holding)
   // Propagate rotational / translational velocity, angular /translational position, respectively.
 
   if (!FDMExec->IntegrationSuspended()) {
+    dqMoments.push_front(in.Moment);
+    dqMoments.pop_back();
+
     Integrate(VState.qAttitudeECI,      VState.vQtrndot,      VState.dqQtrndot,          dt, integrator_rotational_position);
     if (integrator_rotational_rate == eImplicitMidpoint)
       IntegrateMidpoint(dt);
@@ -416,6 +424,7 @@ void FGPropagate::Integrate( FGColumnVector3& Integrand,
     break;
   case eBuss1:
   case eBuss2:
+  case eBuss3:
   case eLocalLinearization:
     {
       LogException err;
@@ -461,18 +470,39 @@ void FGPropagate::Integrate( FGQuaternion& Integrand,
       // qdot = 1/2*w*q when w is constant.
       Integrand = Integrand * QExp(0.5 * dt * VState.vPQRi);
     }
-    return; // No need to normalize since the quaternion exponential is always normal
+    break;
   case eBuss2:
+    {
+      double half_dt = 0.5 * dt;
+      FGColumnVector3 omega = VState.vPQRi + half_dt * in.vPQRidot;
+      Integrand = Integrand * QExp(half_dt * omega);
+    }
+    break;
+  case eBuss2aug:
     {
       // This is the 'augmented second-order method' from S.R. Buss paper [6].
       // Unlike Runge-Kutta or Adams-Bashforth, it is a one-pass second-order
       // method (see reference [6]).
+      double half_dt = 0.5 * dt;
       FGColumnVector3 wi = VState.vPQRi;
       FGColumnVector3 wdoti = in.vPQRidot;
-      FGColumnVector3 omega = wi + 0.5*dt*wdoti + dt*dt/12.*wdoti*wi;
-      Integrand = Integrand * QExp(0.5 * dt * omega);
+      FGColumnVector3 omega = wi + half_dt*(wdoti + dt/6.0*wdoti*wi);
+      Integrand = Integrand * QExp(half_dt * omega);
     }
-    return; // No need to normalize since the quaternion exponential is always normal
+    break;
+  case eBuss3:
+    {
+      double half_dt = 0.5 * dt;
+      FGColumnVector3 wi = VState.vPQRi;
+      FGColumnVector3 wdoti = in.vPQRidot;
+      FGColumnVector3 Li = in.J * wi;
+      FGColumnVector3 Mi = dqMoments[0]; // aka Ldoti
+      FGColumnVector3 Lddoti = (Mi - dqMoments[1]) / dt;
+      FGColumnVector3 wddoti = wi*wdoti + in.Jinv * (Lddoti - wdoti*Li - 2.0*wi*Mi + wi*(wi*Li));
+      FGColumnVector3 omega = wi + half_dt*(wdoti + dt*(wddoti+0.5*wdoti*wi)/3.0);
+      Integrand = Integrand * QExp(half_dt * omega);
+    }
+    break;
   case eLocalLinearization:
     {
       // This is the local linearization algorithm of Barker et al. (see ref. [7])

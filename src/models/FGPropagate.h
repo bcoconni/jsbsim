@@ -160,7 +160,7 @@ public:
   /// These define the indices use to select the various integrators.
   enum eIntegrateType {eNone = 0, eRectEuler, eTrapezoidal, eAdamsBashforth2,
                        eAdamsBashforth3, eAdamsBashforth4, eBuss1, eBuss2, eLocalLinearization, eAdamsBashforth5,
-                       eImplicitMidpoint};
+                       eImplicitMidpoint, eBuss3, eBuss2aug};
 
   /** Initializes the FGPropagate class after instantiation and prior to first execution.
       The base class FGModel::InitModel is called first, initializing pointers to the
@@ -619,6 +619,7 @@ public:
     FGColumnVector3 vUVWidot;
     FGColumnVector3 vOmegaPlanet;
     FGMatrix33 J;
+    FGMatrix33 Jinv;
     FGColumnVector3 Moment;
     double SemiMajor;
     double SemiMinor;
@@ -631,6 +632,7 @@ private:
 // state vector
 
   struct VehicleState VState;
+  std::deque<FGColumnVector3> dqMoments;
 
   std::shared_ptr<FGInertial> Inertial;
   FGColumnVector3 vVel;
